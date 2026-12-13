@@ -110,7 +110,7 @@ export interface PaymentDoc {
   id: string;
   participanteId: string;
   participanteNome: string;
-  participanteTelefone: string;
+  participanteTelefone?: string;
   numeros: number[];
   valor: number;
   metodo: 'pix';

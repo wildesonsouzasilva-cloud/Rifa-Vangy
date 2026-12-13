@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -13,14 +13,12 @@ import {
   onSnapshot,
   orderBy,
   query,
-  where,
 } from 'firebase/firestore';
 import {
   AlertCircle,
   Check,
   Copy,
   Gift,
-  LogIn,
   LogOut,
   MessageCircle,
   Share2,
@@ -47,6 +45,8 @@ import {
 } from './utils/pix';
 import {
   ensureDefaultConfigIfAdmin,
+  fetchPaymentsByIds,
+  getLocalPaymentIds,
   reserveNumbersTransaction,
   ReserveNumbersResult,
 } from './services/raffleService';
@@ -61,9 +61,54 @@ const PERFUME_FEM_IMG = '/assets/aistudio/WhatsApp_Image_2026-12-12_at_19.08.37_
 const PERFUME_MASC_IMG = '/assets/aistudio/WhatsApp_Image_2026-12-12_at_19.09.40_ad90b30c.jpeg';
 const BRAND_LOGO_IMG = '/favicon.jpg';
 
+function mapFirebaseAuthError(error: unknown): { code: string; message: string } {
+  const errObj = error as { code?: string; message?: string };
+  const code = errObj?.code || '';
+  const rawMessage = errObj?.message || String(error);
+
+  if (code === 'auth/popup-blocked') {
+    return {
+      code,
+      message:
+        'O navegador bloqueou a janela de login do Google. Clique em "Abrir área administrativa em nova aba" logo abaixo para entrar sem bloqueios.',
+    };
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      code,
+      message:
+        'Este domínio ainda não foi autorizado no Firebase Authentication para login com Google.',
+    };
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      code,
+      message:
+        'O provedor de login Google precisa estar ativado no Firebase Console (Authentication → Sign-in method).',
+    };
+  }
+  if (code === 'auth/network-request-failed') {
+    return {
+      code,
+      message: 'Falha de conexão ao autenticar com o Google. Verifique sua internet e tente novamente.',
+    };
+  }
+  if (code === 'auth/cancelled-popup-request') {
+    return {
+      code,
+      message: 'Uma solicitação anterior foi interrompida. Tente clicar novamente ou abra em nova aba.',
+    };
+  }
+  return {
+    code: code || 'auth/erro',
+    message: rawMessage || 'Não foi possível concluir o login com Google.',
+  };
+}
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<{ code: string; message: string } | null>(null);
   const [isAdminDoc, setIsAdminDoc] = useState(false);
   const [activeView, setActiveView] = useState<AppView>(() => {
     if (typeof window !== 'undefined') {
@@ -86,7 +131,7 @@ export default function App() {
   const [allParticipants, setAllParticipants] = useState<ParticipantDoc[]>([]);
   const [auditHistory, setAuditHistory] = useState<AuditHistoryDoc[]>([]);
 
-  // Participant selection & checkout form
+  // Participant selection & checkout form (login-free)
   const [selectedNumbers, setSelectedNumbers] = useState<number[]>([]);
   const [nome, setNome] = useState('');
   const [telefone, setTelefone] = useState('');
@@ -109,20 +154,31 @@ export default function App() {
     return BOOTSTRAP_ADMIN_EMAILS.includes(emailLower) || isAdminDoc;
   }, [user, isAdminDoc]);
 
-  // 1. Auth listener
+  const refreshLocalPayments = useCallback(async (addedId?: string) => {
+    const ids = getLocalPaymentIds();
+    const listToLoad = addedId ? Array.from(new Set([addedId, ...ids])) : ids;
+    const loaded = await fetchPaymentsByIds(listToLoad);
+    setMyPayments(loaded);
+  }, []);
+
+  // 1. Auth listener (used for Admin access only)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
       if (u) {
-        setNome((prev) => prev || u.displayName || '');
-        setEmail((prev) => prev || u.email || '');
+        setAuthError(null);
       }
     });
     return unsub;
   }, []);
 
-  // 2. Check /admins/{uid} when signed in
+  // 2. Load local reservations for "Meus Números" without requiring login
+  useEffect(() => {
+    void refreshLocalPayments();
+  }, [refreshLocalPayments]);
+
+  // 3. Check /admins/{uid} when signed in
   useEffect(() => {
     if (!authReady || !user || !user.emailVerified) {
       setIsAdminDoc(false);
@@ -146,7 +202,7 @@ export default function App() {
     };
   }, [authReady, user]);
 
-  // 3. Auto-initialize or upgrade default config once when admin enters
+  // 4. Auto-initialize or upgrade default config once when admin enters
   useEffect(() => {
     if (!authReady || !isAdmin || adminInitAttemptedRef.current) {
       return;
@@ -155,7 +211,7 @@ export default function App() {
     void ensureDefaultConfigIfAdmin();
   }, [authReady, isAdmin]);
 
-  // 4. Live config subscription
+  // 5. Live config subscription
   useEffect(() => {
     const ref = doc(db, 'config', 'sorteio_atual');
     const unsub = onSnapshot(
@@ -163,7 +219,6 @@ export default function App() {
       (snap) => {
         if (snap.exists()) {
           const data = snap.data() as RaffleConfig;
-          // If Firestore still has placeholder from initial template before admin visits, show Vangy defaults cleanly
           if (data.pixChave === 'SUA-CHAVE-PIX-AQUI' && data.titulo === 'Sorteio Especial') {
             setConfig(DEFAULT_RAFFLE_CONFIG);
           } else {
@@ -185,7 +240,7 @@ export default function App() {
     return unsub;
   }, []);
 
-  // 5. Live number grid subscription (public, zero PII, bounded)
+  // 6. Live number grid subscription (public, zero PII, bounded)
   useEffect(() => {
     const q = query(collection(db, 'numeros'), limit(500));
     const unsub = onSnapshot(
@@ -204,36 +259,6 @@ export default function App() {
     );
     return unsub;
   }, []);
-
-  // 6. Signed-in participant's own payments
-  useEffect(() => {
-    if (!authReady || !user) {
-      setMyPayments([]);
-      return;
-    }
-    const q = query(
-      collection(db, 'pagamentos'),
-      where('participanteId', '==', user.uid),
-      limit(50)
-    );
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const items: PaymentDoc[] = [];
-        snap.forEach((d) => items.push(d.data() as PaymentDoc));
-        items.sort((a, b) => {
-          const tA = a.criadoEm ? a.criadoEm.toMillis() : 0;
-          const tB = b.criadoEm ? b.criadoEm.toMillis() : 0;
-          return tB - tA;
-        });
-        setMyPayments(items);
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'pagamentos');
-      }
-    );
-    return unsub;
-  }, [authReady, user]);
 
   // 7. Admin-only subscriptions (only mounted when admin is viewing AdminDashboard)
   useEffect(() => {
@@ -287,22 +312,6 @@ export default function App() {
     };
   }, [authReady, user, isAdmin, activeView]);
 
-  const userActiveNumbersCount = useMemo(() => {
-    if (!user) return 0;
-    const nowMs = Date.now();
-    let count = 0;
-    numbersMap.forEach((doc) => {
-      if (doc.participanteId !== user.uid) return;
-      if (doc.status === 'pago' || doc.status === 'sorteado') {
-        count++;
-      } else if (doc.status === 'reservado') {
-        const expMs = doc.reservaExpiraEm ? doc.reservaExpiraEm.toMillis() : 0;
-        if (expMs > nowMs) count++;
-      }
-    });
-    return count;
-  }, [user, numbersMap]);
-
   const boardStats = useMemo(() => {
     const nowMs = Date.now();
     let available = 0;
@@ -320,15 +329,21 @@ export default function App() {
     return { available, total };
   }, [config.numeroInicial, config.numeroFinal, numbersMap]);
 
-  const handleGoogleSignIn = async (): Promise<User | null> => {
-    setFormError('');
+  const handleGoogleAdminSignIn = async (): Promise<User | null> => {
+    setAuthError(null);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       return cred.user;
     } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Erro ao entrar com Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setFormError('Não foi possível concluir o login com Google. Tente novamente.');
+      const errObj = error as { code?: string };
+      if (errObj?.code === 'auth/popup-closed-by-user') {
+        setAuthError({
+          code: 'auth/popup-closed-by-user',
+          message:
+            'A janela de login foi fechada antes da conclusão. Tente novamente ou abra a área administrativa em nova aba.',
+        });
+      } else {
+        setAuthError(mapFirebaseAuthError(error));
       }
       return null;
     }
@@ -336,7 +351,6 @@ export default function App() {
 
   const handleSignOut = async () => {
     await signOut(auth);
-    setRecentReservation(null);
     if (activeView === 'admin') {
       setActiveView('rifa');
     }
@@ -348,12 +362,9 @@ export default function App() {
       if (prev.includes(num)) {
         return prev.filter((n) => n !== num);
       }
-      if (
-        prev.length + userActiveNumbersCount >=
-        config.quantidadeMaximaPorParticipante
-      ) {
+      if (prev.length >= config.quantidadeMaximaPorParticipante) {
         setFormError(
-          `Você pode escolher no máximo ${config.quantidadeMaximaPorParticipante} números nesta edição.`
+          `Você pode escolher até ${config.quantidadeMaximaPorParticipante} números por reserva.`
         );
         return prev;
       }
@@ -363,12 +374,9 @@ export default function App() {
 
   const handlePickRandom = () => {
     setFormError('');
-    if (
-      selectedNumbers.length + userActiveNumbersCount >=
-      config.quantidadeMaximaPorParticipante
-    ) {
+    if (selectedNumbers.length >= config.quantidadeMaximaPorParticipante) {
       setFormError(
-        `Limite máximo de ${config.quantidadeMaximaPorParticipante} números por participante atingido.`
+        `Limite máximo de ${config.quantidadeMaximaPorParticipante} números por reserva atingido.`
       );
       return;
     }
@@ -409,14 +417,8 @@ export default function App() {
       return;
     }
 
-    let currentUser = user;
-    if (!currentUser) {
-      currentUser = await handleGoogleSignIn();
-      if (!currentUser) return;
-    }
-
-    const finalNome = (nome || currentUser.displayName || '').trim();
-    const finalEmail = (email || currentUser.email || '').trim();
+    const finalNome = nome.trim();
+    const finalEmail = email.trim();
     const finalTelefone = telefone.trim();
 
     if (finalNome.length < VALIDATION_LIMITS.NOME_MIN) {
@@ -435,15 +437,14 @@ export default function App() {
     setSubmitting(true);
     try {
       const res = await reserveNumbersTransaction({
-        uid: currentUser.uid,
         nome: finalNome,
         telefone: finalTelefone,
         email: finalEmail,
         selectedNumbers,
-        activeNumbersByUserCount: userActiveNumbersCount,
       });
       setRecentReservation(res);
       setSelectedNumbers([]);
+      void refreshLocalPayments(res.pagamentoId);
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Não foi possível concluir a reserva.'
@@ -481,12 +482,16 @@ export default function App() {
   const recentPaymentDoc = useMemo(() => {
     if (!recentReservation) return null;
     const live = myPayments.find((p) => p.id === recentReservation.pagamentoId);
-    if (live) return live;
+    if (live) {
+      return {
+        ...live,
+        participanteNome: recentReservation.participanteNome || live.participanteNome,
+      };
+    }
     return {
       id: recentReservation.pagamentoId,
-      participanteId: user?.uid || '',
-      participanteNome: nome || user?.displayName || 'Participante',
-      participanteTelefone: telefone,
+      participanteId: recentReservation.participanteId,
+      participanteNome: recentReservation.participanteNome,
       numeros: recentReservation.numeros,
       valor: recentReservation.totalValue,
       metodo: 'pix',
@@ -494,7 +499,7 @@ export default function App() {
       comprovanteTexto: '',
       comprovanteEnviadoWhatsapp: false,
     } satisfies PaymentDoc;
-  }, [recentReservation, myPayments, user, nome, telefone]);
+  }, [recentReservation, myPayments]);
 
   const totalSelectedAmount = selectedNumbers.length * config.valorPorNumero;
   const shareUrl = buildWhatsAppShareUrl({
@@ -557,7 +562,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('meus-numeros')}
+              onClick={() => {
+                setActiveView('meus-numeros');
+                void refreshLocalPayments();
+              }}
               className={`hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'meus-numeros'
                   ? 'text-slate-900 underline underline-offset-8'
@@ -581,25 +589,25 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: 1 primary action */}
+          {/* Zone 3: 1 primary action (No login button on public disclosure link!) */}
           <div className="flex items-center gap-3 shrink-0">
-            {user ? (
+            {isAdmin ? (
               <button
                 type="button"
                 onClick={handleSignOut}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-800 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                Sair ({(user.displayName || user.email || '').split(' ')[0]})
+                Sair (Admin)
               </button>
             ) : (
               <button
                 type="button"
-                onClick={handleGoogleSignIn}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => scrollToSection('cartela')}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                Entrar com Google
+                <Ticket className="w-3.5 h-3.5" />
+                Escolher Números
               </button>
             )}
           </div>
@@ -618,7 +626,10 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('meus-numeros')}
+            onClick={() => {
+              setActiveView('meus-numeros');
+              void refreshLocalPayments();
+            }}
             className={`whitespace-nowrap shrink-0 ${
               activeView === 'meus-numeros' ? 'text-emerald-700 font-semibold' : ''
             }`}
@@ -642,10 +653,9 @@ export default function App() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-12">
         {activeView === 'meus-numeros' && (
           <MyNumbersSection
-            user={user}
             config={config}
             myPayments={myPayments}
-            onSignIn={handleGoogleSignIn}
+            onRefreshPayments={refreshLocalPayments}
             onGoToGrid={() => scrollToSection('cartela')}
           />
         )}
@@ -654,13 +664,14 @@ export default function App() {
           <AdminDashboard
             user={user}
             isAdmin={isAdmin}
+            authError={authError}
             config={config}
             drawResult={drawResult}
             numbersMap={numbersMap}
             payments={allPayments}
             participants={allParticipants}
             history={auditHistory}
-            onSignIn={handleGoogleSignIn}
+            onSignIn={handleGoogleAdminSignIn}
           />
         )}
 
@@ -855,7 +866,7 @@ export default function App() {
               </div>
             )}
 
-            {/* MAIN INTERACTIVE RAFFLE BOARD & REGISTRATION/PIX CHECKOUT */}
+            {/* MAIN INTERACTIVE RAFFLE BOARD & REGISTRATION/PIX CHECKOUT (100% LOGIN-FREE) */}
             <section id="cartela" className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <div className="lg:col-span-7 space-y-4">
                 <div>
@@ -864,7 +875,7 @@ export default function App() {
                   </h2>
                   <p className="text-sm text-slate-600 mt-1">
                     Selecione um ou mais números disponíveis. Números pagos ficam bloqueados
-                    automaticamente para evitar duplicidade.
+                    automaticamente para evitar duplicidade. Não precisa fazer login.
                   </p>
                 </div>
 
@@ -874,7 +885,6 @@ export default function App() {
                   selectedNumbers={selectedNumbers}
                   onToggleNumber={handleToggleNumber}
                   onPickRandom={handlePickRandom}
-                  currentUserId={user?.uid}
                 />
               </div>
 
@@ -885,6 +895,7 @@ export default function App() {
                       config={config}
                       payment={recentPaymentDoc}
                       expiresAtMs={recentReservation?.expiresAtMs ?? null}
+                      onReceiptUpdated={() => void refreshLocalPayments()}
                     />
                     <button
                       type="button"
@@ -905,7 +916,8 @@ export default function App() {
                           Resumo da Escolha
                         </h3>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          Máximo de {config.quantidadeMaximaPorParticipante} números por pessoa
+                          Máximo de {config.quantidadeMaximaPorParticipante} números por reserva ·
+                          Sem login
                         </p>
                       </div>
 
@@ -1004,7 +1016,7 @@ export default function App() {
                           htmlFor="participant-email"
                           className="block text-xs font-medium text-slate-700 mb-1"
                         >
-                          E-mail
+                          E-mail (opcional)
                         </label>
                         <input
                           id="participant-email"
@@ -1017,13 +1029,6 @@ export default function App() {
                         />
                       </div>
                     </div>
-
-                    {!configExistsInDb && (
-                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
-                        Rifa pronta para ativação. O administrador precisa entrar uma vez na área
-                        restrita para liberar as reservas.
-                      </div>
-                    )}
 
                     {formError && (
                       <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-900 flex items-start gap-2">
@@ -1044,15 +1049,13 @@ export default function App() {
                     >
                       {submitting
                         ? 'Registrando reserva...'
-                        : user
-                        ? 'Confirmar Reserva e Gerar Pix'
-                        : 'Entrar com Google e Reservar'}
+                        : 'Confirmar Reserva e Gerar Pix'}
                     </button>
 
-                    {!user && (
+                    {!configExistsInDb && (
                       <p className="text-[11px] text-slate-500 text-center">
-                        A identificação com Google protege seus números contra duplicidade e
-                        permite acompanhar seu pagamento em Meus Números.
+                        Compra rápida sem necessidade de login. Ao confirmar, você recebe o QR Code
+                        Pix e o link para enviar o comprovante.
                       </p>
                     )}
                   </form>
@@ -1075,10 +1078,16 @@ export default function App() {
 
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-1.5 min-w-[260px]">
                   <p className="text-xs text-slate-500">
-                    Banco: <span className="font-semibold text-slate-900">{config.pixBanco || 'Nubank'}</span>
+                    Banco:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {config.pixBanco || 'Nubank'}
+                    </span>
                   </p>
                   <p className="text-xs text-slate-500">
-                    Titular: <span className="font-semibold text-slate-900">{config.pixNomeRecebedor}</span>
+                    Titular:{' '}
+                    <span className="font-semibold text-slate-900">
+                      {config.pixNomeRecebedor}
+                    </span>
                   </p>
                   <div className="flex items-center justify-between gap-3 pt-1">
                     <p className="text-xs font-mono text-slate-900 break-all">
@@ -1102,13 +1111,15 @@ export default function App() {
                 <div>
                   <p className="font-semibold text-slate-900">01. Escolha seus números</p>
                   <p className="text-slate-600 mt-1 leading-relaxed">
-                    Selecione um ou mais números de 001 a {config.numeroFinal} ({formatBRL(config.valorPorNumero)} cada) e informe seu nome e WhatsApp.
+                    Selecione um ou mais números de 001 a {config.numeroFinal} (
+                    {formatBRL(config.valorPorNumero)} cada) e informe seu nome e WhatsApp.
                   </p>
                 </div>
                 <div>
                   <p className="font-semibold text-slate-900">02. Faça o Pix para o Nubank</p>
                   <p className="text-slate-600 mt-1 leading-relaxed">
-                    Escaneie o QR Code ou copie o código Pix Copia e Cola gerado automaticamente para Evangicleia Sousa da Silva Amiche.
+                    Escaneie o QR Code ou copie o código Pix Copia e Cola gerado automaticamente
+                    para Evangicleia Sousa da Silva Amiche.
                   </p>
                 </div>
                 <div>
@@ -1116,7 +1127,8 @@ export default function App() {
                     03. Envie o comprovante no WhatsApp
                   </p>
                   <p className="text-slate-600 mt-1 leading-relaxed">
-                    Envie o comprovante pelo botão do WhatsApp (62 9 8190-1522) para confirmação e bloqueio definitivo do seu número.
+                    Envie o comprovante pelo botão do WhatsApp (62 9 8190-1522) para confirmação e
+                    bloqueio definitivo do seu número.
                   </p>
                 </div>
               </div>
@@ -1127,7 +1139,8 @@ export default function App() {
                     Quer ajudar ainda mais? Compartilhe esta rifa!
                   </p>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Envie o link com a mensagem da campanha para amigos, familiares e grupos no WhatsApp.
+                    Envie o link com a mensagem da campanha para amigos, familiares e grupos no
+                    WhatsApp.
                   </p>
                 </div>
                 <a
@@ -1158,7 +1171,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('meus-numeros')}
+              onClick={() => {
+                setActiveView('meus-numeros');
+                void refreshLocalPayments();
+              }}
               className="hover:text-slate-900"
             >
               Meus Números

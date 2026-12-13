@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Download,
+  ExternalLink,
   History,
   Lock,
   LogIn,
@@ -51,6 +52,7 @@ import {
 interface AdminDashboardProps {
   user: User | null;
   isAdmin: boolean;
+  authError?: { code: string; message: string } | null;
   config: RaffleConfig;
   drawResult: DrawResultDoc | null;
   numbersMap: Map<number, RaffleNumberDoc>;
@@ -66,6 +68,7 @@ type PaymentFilter = 'todos' | 'aguardando_confirmacao' | 'confirmado' | 'cancel
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   isAdmin,
+  authError,
   config,
   drawResult,
   numbersMap,
@@ -159,14 +162,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     return payments.filter((p) => {
       if (paymentFilter !== 'todos' && p.status !== paymentFilter) return false;
       if (!q) return true;
+      const part = participantsMap.get(p.participanteId);
+      const fullName = (part?.nome || p.participanteNome).toLowerCase();
+      const phone = (part?.telefone || p.participanteTelefone || '').toLowerCase();
       return (
-        p.participanteNome.toLowerCase().includes(q) ||
-        p.participanteTelefone.toLowerCase().includes(q) ||
+        fullName.includes(q) ||
+        phone.includes(q) ||
         p.id.toLowerCase().includes(q) ||
         p.numeros.some((n) => padNumber(n, config.numeroFinal).includes(q))
       );
     });
-  }, [payments, paymentFilter, searchTerm, config.numeroFinal]);
+  }, [payments, paymentFilter, searchTerm, config.numeroFinal, participantsMap]);
 
   const previewPixPayload = useMemo(
     () =>
@@ -182,28 +188,70 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
 
   if (!user || !isAdmin) {
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+    const standaloneAdminUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}?admin=1`
+        : '?admin=1';
+
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-10 text-center max-w-lg mx-auto">
-        <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mx-auto mb-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-8 sm:p-10 text-center max-w-lg mx-auto space-y-5">
+        <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center mx-auto">
           <Lock className="w-6 h-6 text-slate-800" />
         </div>
-        <h2 className="text-xl font-semibold text-slate-900">
-          Área Restrita: Administração e Resultados
-        </h2>
-        <p className="text-sm text-slate-600 mt-2 mb-6">
-          {user
-            ? `A conta conectada (${user.email}) não possui permissão de administrador. O link público de divulgação exibe apenas os números, pagamento Pix e envio de comprovante.`
-            : 'Esta área é restrita à organização da rifa para confirmar pagamentos Pix, gerenciar participantes e consultar ou realizar o sorteio.'}
-        </p>
+        <div>
+          <h2 className="text-xl font-semibold text-slate-900">
+            Área Restrita: Administração e Resultados
+          </h2>
+          <p className="text-sm text-slate-600 mt-2">
+            {user
+              ? `A conta conectada (${user.email}) não possui permissão de administrador. O link público de divulgação exibe apenas os números, pagamento Pix e envio de comprovante.`
+              : 'Esta área é restrita à organização da rifa para confirmar pagamentos Pix, gerenciar participantes e consultar ou realizar o sorteio.'}
+          </p>
+        </div>
+
+        {authError && (
+          <div className="p-4 bg-red-50 border border-red-200 rounded-lg text-left text-xs text-red-900 space-y-2">
+            <p className="font-semibold flex items-center gap-1.5">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              Não foi possível concluir o login ({authError.code || 'erro'})
+            </p>
+            <p className="text-red-800">{authError.message}</p>
+            {authError.code === 'auth/unauthorized-domain' && currentHost && (
+              <p className="text-red-800 pt-1">
+                Domínio atual: <span className="font-mono font-semibold">{currentHost}</span>.
+                Adicione este domínio em Firebase Console → Authentication → Settings → Domínios
+                autorizados.
+              </p>
+            )}
+          </div>
+        )}
+
         {!user && (
-          <button
-            type="button"
-            onClick={onSignIn}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <LogIn className="w-4 h-4" />
-            Entrar como Administrador
-          </button>
+          <div className="space-y-3 pt-1">
+            <button
+              type="button"
+              onClick={onSignIn}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <LogIn className="w-4 h-4" />
+              Entrar como Administrador (Google)
+            </button>
+
+            <a
+              href={standaloneAdminUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg transition-colors"
+            >
+              Abrir área administrativa em nova aba
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            <p className="text-[11px] text-slate-500">
+              Dica: se o navegador bloquear o pop-up do Google dentro desta janela, use o botão
+              &ldquo;Abrir área administrativa em nova aba&rdquo;.
+            </p>
+          </div>
         )}
       </div>
     );
@@ -215,7 +263,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBusyId(payment.id);
     setFeedback(null);
     try {
-      await confirmPaymentAdmin(payment, user.uid, adminName, config.numeroFinal);
+      await confirmPaymentAdmin(
+        payment,
+        participantsMap.get(payment.participanteId),
+        user.uid,
+        adminName,
+        config.numeroFinal
+      );
       setFeedback({
         type: 'ok',
         text: `Pagamento ${payment.id} confirmado! Números marcados como pagos.`,
@@ -715,17 +769,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {filteredPayments.map((payment) => {
-                    const waTarget = buildWhatsAppTarget(payment.participanteTelefone);
+                    const part = participantsMap.get(payment.participanteId);
+                    const fullName = part?.nome || payment.participanteNome;
+                    const phone = part?.telefone || payment.participanteTelefone || '';
+                    const waTarget = buildWhatsAppTarget(phone);
                     const isPending = payment.status === 'aguardando_confirmacao';
                     const isBusy = busyId === payment.id;
 
                     return (
                       <tr key={payment.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3.5 px-4">
-                          <p className="font-medium text-slate-900">{payment.participanteNome}</p>
+                          <p className="font-medium text-slate-900">{fullName}</p>
                           <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                             <span className="font-mono tabular-nums">
-                              {payment.participanteTelefone}
+                              {phone || '—'}
                             </span>
                             {waTarget && (
                               <a

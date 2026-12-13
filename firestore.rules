@@ -43,14 +43,35 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == uid;
     }
 
+    function hasConfig() {
+      return exists(/databases/$(database)/documents/config/sorteio_atual);
+    }
+
     function activeConfig() {
       return get(/databases/$(database)/documents/config/sorteio_atual).data;
     }
 
     function isRaffleOpenForReservation() {
-      return exists(/databases/$(database)/documents/config/sorteio_atual) &&
+      return !hasConfig() || (
         activeConfig().statusSistema == 'aberto' &&
-        activeConfig().sorteioStatus == 'nao_realizado';
+        activeConfig().sorteioStatus == 'nao_realizado'
+      );
+    }
+
+    function minNumberAllowed() {
+      return hasConfig() ? activeConfig().numeroInicial : 1;
+    }
+
+    function maxNumberAllowed() {
+      return hasConfig() ? activeConfig().numeroFinal : 200;
+    }
+
+    function pricePerNumberAllowed() {
+      return hasConfig() ? activeConfig().valorPorNumero : 25.0;
+    }
+
+    function maxPerParticipantAllowed() {
+      return hasConfig() ? activeConfig().quantidadeMaximaPorParticipante : 10;
     }
 
     // --- Entity Validation Blueprints ---
@@ -155,7 +176,7 @@ service cloud.firestore {
 
     function isValidPayment(data) {
       return data.keys().hasAll([
-        'id', 'participanteId', 'participanteNome', 'participanteTelefone',
+        'id', 'participanteId', 'participanteNome',
         'numeros', 'valor', 'metodo', 'status', 'comprovanteTexto',
         'comprovanteEnviadoWhatsapp', 'criadoEm', 'atualizadoEm'
       ]) &&
@@ -168,7 +189,7 @@ service cloud.firestore {
       isValidId(data.id) &&
       isValidId(data.participanteId) &&
       data.participanteNome is string && data.participanteNome.size() >= 2 && data.participanteNome.size() <= 100 &&
-      data.participanteTelefone is string && data.participanteTelefone.size() >= 8 && data.participanteTelefone.size() <= 25 &&
+      (!('participanteTelefone' in data) || (data.participanteTelefone is string && data.participanteTelefone.size() <= 25)) &&
       data.numeros is list && data.numeros.size() >= 1 && data.numeros.size() <= 200 &&
       data.numeros[0] is int &&
       data.valor is number && data.valor > 0 && data.valor <= 1000000 &&
@@ -222,20 +243,20 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(resultadoId);
     }
 
-    // Public number grid (no PII stored)
+    // Public number grid (no PII stored) - Login-free reservation creation allowed with strict atomic payment link
     match /numeros/{numeroId} {
       allow get: if isValidNumericId(numeroId);
       allow list: if true;
 
-      allow create: if isVerifiedUser() && isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
+      allow create: if isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
         numeroId == string(incoming().numero) &&
         incoming().atualizadoEm == request.time && (
           isAdmin() || (
             isRaffleOpenForReservation() &&
-            incoming().numero >= activeConfig().numeroInicial &&
-            incoming().numero <= activeConfig().numeroFinal &&
+            incoming().numero >= minNumberAllowed() &&
+            incoming().numero <= maxNumberAllowed() &&
             incoming().status == 'reservado' &&
-            incoming().participanteId == request.auth.uid &&
+            incoming().participanteId is string &&
             incoming().pagamentoId is string &&
             incoming().reservaExpiraEm is timestamp &&
             incoming().reservaExpiraEm > request.time &&
@@ -244,13 +265,13 @@ service cloud.firestore {
           )
         );
 
-      allow update: if isVerifiedUser() && isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
+      allow update: if isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
         incoming().numero == existing().numero &&
         incoming().atualizadoEm == request.time && (
           isAdmin() || (
             isRaffleOpenForReservation() &&
-            incoming().numero >= activeConfig().numeroInicial &&
-            incoming().numero <= activeConfig().numeroFinal &&
+            incoming().numero >= minNumberAllowed() &&
+            incoming().numero <= maxNumberAllowed() &&
             existing().status != 'pago' &&
             existing().status != 'sorteado' &&
             (
@@ -259,7 +280,7 @@ service cloud.firestore {
               (existing().status == 'reservado' && existing().reservaExpiraEm is timestamp && existing().reservaExpiraEm < request.time)
             ) &&
             incoming().status == 'reservado' &&
-            incoming().participanteId == request.auth.uid &&
+            incoming().participanteId is string &&
             incoming().pagamentoId is string &&
             incoming().reservaExpiraEm is timestamp &&
             incoming().reservaExpiraEm > request.time &&
@@ -274,61 +295,49 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidNumericId(numeroId);
     }
 
-    // PII-isolated Participants
+    // PII-isolated Participants (Admin-only reads; login-free creation on reservation)
     match /participantes/{participanteId} {
-      allow get: if isValidId(participanteId) && (isOwner(participanteId) || isAdmin());
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.id == request.auth.uid);
+      allow get: if isValidId(participanteId) && isAdmin();
+      allow list: if isAdmin();
 
-      allow create: if isVerifiedUser() && isValidId(participanteId) && isValidParticipant(incoming()) &&
+      allow create: if isValidId(participanteId) && isValidParticipant(incoming()) &&
         incoming().id == participanteId &&
         incoming().dataCadastro == request.time &&
         incoming().atualizadoEm == request.time && (
-          isAdmin() || (
-            participanteId == request.auth.uid &&
-            incoming().status == 'aguardando_pagamento'
-          )
+          isAdmin() || incoming().status == 'aguardando_pagamento'
         );
 
-      allow update: if isVerifiedUser() && isValidId(participanteId) && isValidParticipant(incoming()) &&
+      allow update: if isAdmin() && isValidId(participanteId) && isValidParticipant(incoming()) &&
         incoming().id == existing().id &&
         incoming().dataCadastro == existing().dataCadastro &&
-        incoming().atualizadoEm == request.time && (
-          isAdmin() || (
-            isOwner(participanteId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'nome', 'telefone', 'email', 'numerosEscolhidos', 'atualizadoEm'
-            ]) &&
-            incoming().status == existing().status
-          )
-        );
+        incoming().atualizadoEm == request.time;
 
       allow delete: if isAdmin() && isValidId(participanteId);
     }
 
-    // Payments
+    // Payments (No PII stored; non-admins can only get by exact ID and update receipt fields while awaiting confirmation)
     match /pagamentos/{pagamentoId} {
-      allow get: if isValidId(pagamentoId) && (isAdmin() || (isVerifiedUser() && existing().participanteId == request.auth.uid));
-      allow list: if isAdmin() || (isVerifiedUser() && resource.data.participanteId == request.auth.uid);
+      allow get: if isValidId(pagamentoId);
+      allow list: if isAdmin();
 
-      allow create: if isVerifiedUser() && isValidId(pagamentoId) && isValidPayment(incoming()) &&
+      allow create: if isValidId(pagamentoId) && isValidPayment(incoming()) &&
         isRaffleOpenForReservation() &&
         incoming().id == pagamentoId &&
-        incoming().participanteId == request.auth.uid &&
         incoming().status == 'aguardando_confirmacao' &&
-        incoming().numeros.size() <= activeConfig().quantidadeMaximaPorParticipante &&
-        incoming().valor >= (incoming().numeros.size() * activeConfig().valorPorNumero) - 0.02 &&
+        !('participanteTelefone' in incoming()) &&
+        incoming().numeros.size() <= maxPerParticipantAllowed() &&
+        incoming().valor >= (incoming().numeros.size() * pricePerNumberAllowed()) - 0.02 &&
         incoming().criadoEm == request.time &&
         incoming().atualizadoEm == request.time &&
         (!('confirmadoEm' in incoming()) || incoming().confirmadoEm == null) &&
         (!('confirmadoPor' in incoming()) || incoming().confirmadoPor == null);
 
-      allow update: if isVerifiedUser() && isValidId(pagamentoId) && isValidPayment(incoming()) &&
+      allow update: if isValidId(pagamentoId) && isValidPayment(incoming()) &&
         incoming().id == existing().id &&
         incoming().participanteId == existing().participanteId &&
         incoming().criadoEm == existing().criadoEm &&
         incoming().atualizadoEm == request.time && (
           isAdmin() || (
-            existing().participanteId == request.auth.uid &&
             existing().status == 'aguardando_confirmacao' &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'comprovanteTexto', 'comprovanteEnviadoWhatsapp', 'atualizadoEm'
@@ -343,8 +352,7 @@ service cloud.firestore {
     match /historico/{historicoId} {
       allow get: if isAdmin() && isValidId(historicoId);
       allow list: if isAdmin();
-      allow create: if isVerifiedUser() && isValidId(historicoId) && isValidAuditHistory(incoming()) &&
-        incoming().atorId == request.auth.uid &&
+      allow create: if isValidId(historicoId) && isValidAuditHistory(incoming()) &&
         incoming().criadoEm == request.time;
       allow update, delete: if false;
     }

@@ -25,10 +25,68 @@ const CONFIG_PATH = 'config';
 const CONFIG_DOC_ID = 'sorteio_atual';
 const RESULT_PATH = 'resultados';
 const RESULT_DOC_ID = 'oficial';
+const LOCAL_PAYMENTS_KEY = 'rifa_vangy_payment_ids';
 
 function makeId(prefix: string): string {
-  const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
   return `${prefix}-${Date.now()}-${rand}`;
+}
+
+export function getLocalPaymentIds(): string[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_PAYMENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string' && VALIDATION_LIMITS.ID_PATTERN.test(x))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalPaymentId(paymentId: string): string[] {
+  const existing = getLocalPaymentIds();
+  const next = Array.from(new Set([paymentId, ...existing])).slice(0, 30);
+  try {
+    window.localStorage.setItem(LOCAL_PAYMENTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
+
+export async function fetchPaymentById(paymentId: string): Promise<PaymentDoc | null> {
+  const clean = paymentId.trim();
+  if (!clean || !VALIDATION_LIMITS.ID_PATTERN.test(clean)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'pagamentos', clean));
+    return snap.exists() ? (snap.data() as PaymentDoc) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `pagamentos/${clean}`);
+  }
+}
+
+export async function fetchPaymentsByIds(ids: string[]): Promise<PaymentDoc[]> {
+  const uniqueIds = Array.from(new Set(ids)).slice(0, 25);
+  if (uniqueIds.length === 0) return [];
+  const results = await Promise.all(
+    uniqueIds.map(async (id) => {
+      try {
+        const snap = await getDoc(doc(db, 'pagamentos', id));
+        return snap.exists() ? (snap.data() as PaymentDoc) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return results
+    .filter((item): item is PaymentDoc => item !== null)
+    .sort((a, b) => {
+      const tA = a.criadoEm ? a.criadoEm.toMillis() : 0;
+      const tB = b.criadoEm ? b.criadoEm.toMillis() : 0;
+      return tB - tA;
+    });
 }
 
 export async function ensureDefaultConfigIfAdmin(): Promise<void> {
@@ -43,7 +101,6 @@ export async function ensureDefaultConfigIfAdmin(): Promise<void> {
       return;
     }
     const existing = snap.data() as Partial<RaffleConfig>;
-    // Upgrade placeholder Turn 1 seed automatically to Vangy defaults
     if (
       existing.pixChave === 'SUA-CHAVE-PIX-AQUI' &&
       existing.titulo === 'Sorteio Especial'
@@ -120,28 +177,26 @@ export async function saveRaffleConfigAdmin(
 }
 
 export interface ReserveNumbersParams {
-  uid: string;
   nome: string;
   telefone: string;
   email: string;
   selectedNumbers: number[];
-  activeNumbersByUserCount: number;
 }
 
 export interface ReserveNumbersResult {
   pagamentoId: string;
+  participanteId: string;
+  participanteNome: string;
   totalValue: number;
   expiresAtMs: number;
   numeros: number[];
 }
 
 export async function reserveNumbersTransaction({
-  uid,
   nome,
   telefone,
   email,
   selectedNumbers,
-  activeNumbersByUserCount,
 }: ReserveNumbersParams): Promise<ReserveNumbersResult> {
   const uniqueNumbers = Array.from(new Set(selectedNumbers)).sort((a, b) => a - b);
   if (uniqueNumbers.length === 0) {
@@ -162,37 +217,35 @@ export async function reserveNumbersTransaction({
     throw new Error('Informe um número de WhatsApp/telefone válido.');
   }
 
+  const participanteId = makeId('PART');
   const pagamentoId = makeId('PAG');
   const histId = makeId('HIST');
   const configRef = doc(db, CONFIG_PATH, CONFIG_DOC_ID);
-  const participantRef = doc(db, 'participantes', uid);
+  const participantRef = doc(db, 'participantes', participanteId);
   const paymentRef = doc(db, 'pagamentos', pagamentoId);
   const histRef = doc(db, 'historico', histId);
 
   try {
     const result = await runTransaction(db, async (tx) => {
       const configSnap = await tx.get(configRef);
-      if (!configSnap.exists()) {
-        throw new Error(
-          'A rifa ainda não foi ativada pelo administrador. Peça ao organizador para entrar uma vez na área restrita.'
-        );
-      }
+      const rawConfig = configSnap.exists()
+        ? (configSnap.data() as RaffleConfig)
+        : DEFAULT_RAFFLE_CONFIG;
+      const config: RaffleConfig =
+        rawConfig.pixChave === 'SUA-CHAVE-PIX-AQUI' && rawConfig.titulo === 'Sorteio Especial'
+          ? DEFAULT_RAFFLE_CONFIG
+          : { ...DEFAULT_RAFFLE_CONFIG, ...rawConfig };
 
-      const config = configSnap.data() as RaffleConfig;
       if (config.statusSistema !== 'aberto' || config.sorteioStatus === 'realizado') {
         throw new Error('Esta rifa não está aberta para novas reservas no momento.');
       }
 
-      if (
-        activeNumbersByUserCount + uniqueNumbers.length >
-        config.quantidadeMaximaPorParticipante
-      ) {
+      if (uniqueNumbers.length > config.quantidadeMaximaPorParticipante) {
         throw new Error(
-          `Limite máximo de ${config.quantidadeMaximaPorParticipante} números por participante atingido.`
+          `Limite máximo de ${config.quantidadeMaximaPorParticipante} números por reserva atingido.`
         );
       }
 
-      const participantSnap = await tx.get(participantRef);
       const numberRefs = uniqueNumbers.map((num) => doc(db, 'numeros', String(num)));
       const numberSnaps = await Promise.all(numberRefs.map((r) => tx.get(r)));
 
@@ -226,21 +279,11 @@ export async function reserveNumbersTransaction({
       const totalValue = Number((uniqueNumbers.length * config.valorPorNumero).toFixed(2));
       const publicName = formatPublicDisplayName(cleanNome);
 
-      const existingNums: number[] = participantSnap.exists()
-        ? ((participantSnap.data() as ParticipantDoc).numerosEscolhidos ?? [])
-        : [];
-      const mergedNums = Array.from(new Set([...existingNums, ...uniqueNumbers])).sort(
-        (a, b) => a - b
-      );
-      const existingStatus = participantSnap.exists()
-        ? (participantSnap.data() as ParticipantDoc).status
-        : 'aguardando_pagamento';
-
+      // No phone/email PII stored in /pagamentos (only display name)
       tx.set(paymentRef, {
         id: pagamentoId,
-        participanteId: uid,
-        participanteNome: cleanNome,
-        participanteTelefone: cleanTelefone,
+        participanteId,
+        participanteNome: publicName,
         numeros: uniqueNumbers,
         valor: totalValue,
         metodo: 'pix',
@@ -253,32 +296,23 @@ export async function reserveNumbersTransaction({
         confirmadoPor: null,
       });
 
-      if (participantSnap.exists()) {
-        tx.update(participantRef, {
-          nome: cleanNome,
-          telefone: cleanTelefone,
-          email: cleanEmail,
-          numerosEscolhidos: mergedNums,
-          atualizadoEm: serverTimestamp(),
-        });
-      } else {
-        tx.set(participantRef, {
-          id: uid,
-          nome: cleanNome,
-          telefone: cleanTelefone,
-          email: cleanEmail,
-          numerosEscolhidos: mergedNums,
-          status: existingStatus,
-          dataCadastro: serverTimestamp(),
-          atualizadoEm: serverTimestamp(),
-        });
-      }
+      // Full contact info isolated in /participantes (admin-only reads)
+      tx.set(participantRef, {
+        id: participanteId,
+        nome: cleanNome,
+        telefone: cleanTelefone,
+        email: cleanEmail,
+        numerosEscolhidos: uniqueNumbers,
+        status: 'aguardando_pagamento',
+        dataCadastro: serverTimestamp(),
+        atualizadoEm: serverTimestamp(),
+      });
 
       for (let i = 0; i < uniqueNumbers.length; i++) {
         tx.set(numberRefs[i], {
           numero: uniqueNumbers[i],
           status: 'reservado',
-          participanteId: uid,
+          participanteId,
           participanteNomeExibicao: publicName,
           reservaExpiraEm: expiresAtTs,
           pagamentoId,
@@ -291,20 +325,23 @@ export async function reserveNumbersTransaction({
         .join(', ');
       tx.set(histRef, {
         tipo: 'reserva_criada' satisfies AuditEventType,
-        descricao: `${cleanNome} reservou os números [${formattedList}] (${pagamentoId}).`,
-        atorId: uid,
-        atorNome: cleanNome,
+        descricao: `${publicName} reservou os números [${formattedList}] (${pagamentoId}).`,
+        atorId: participanteId,
+        atorNome: publicName,
         criadoEm: serverTimestamp(),
       });
 
       return {
         pagamentoId,
+        participanteId,
+        participanteNome: cleanNome,
         totalValue,
         expiresAtMs,
         numeros: uniqueNumbers,
       };
     });
 
+    saveLocalPaymentId(result.pagamentoId);
     return result;
   } catch (error) {
     if (error instanceof Error && !error.message.includes('Missing or insufficient permissions')) {
@@ -333,6 +370,7 @@ export async function updatePaymentReceiptInfo(
 
 export async function confirmPaymentAdmin(
   payment: PaymentDoc,
+  participant: ParticipantDoc | undefined,
   adminUid: string,
   adminName: string,
   maxNumber: number
@@ -347,30 +385,33 @@ export async function confirmPaymentAdmin(
       atualizadoEm: serverTimestamp(),
     });
 
+    const displayName = formatPublicDisplayName(participant?.nome || payment.participanteNome);
+
     for (const num of payment.numeros) {
       const numRef = doc(db, 'numeros', String(num));
       batch.set(numRef, {
         numero: num,
         status: 'pago',
         participanteId: payment.participanteId,
-        participanteNomeExibicao: formatPublicDisplayName(payment.participanteNome),
+        participanteNomeExibicao: displayName,
         reservaExpiraEm: null,
         pagamentoId: payment.id,
         atualizadoEm: serverTimestamp(),
       });
     }
 
-    const participantRef = doc(db, 'participantes', payment.participanteId);
-    batch.update(participantRef, {
-      status: 'confirmado',
-      atualizadoEm: serverTimestamp(),
-    });
+    if (participant) {
+      batch.update(doc(db, 'participantes', payment.participanteId), {
+        status: 'confirmado',
+        atualizadoEm: serverTimestamp(),
+      });
+    }
 
     const histId = makeId('HIST');
     const formattedList = payment.numeros.map((n) => padNumber(n, maxNumber)).join(', ');
     batch.set(doc(db, 'historico', histId), {
       tipo: 'pagamento_confirmado' satisfies AuditEventType,
-      descricao: `Pagamento ${payment.id} confirmado (${payment.participanteNome} · números [${formattedList}]).`,
+      descricao: `Pagamento ${payment.id} confirmado (${participant?.nome || payment.participanteNome} · números [${formattedList}]).`,
       atorId: adminUid,
       atorNome: adminName.slice(0, VALIDATION_LIMITS.NOME_MAX),
       criadoEm: serverTimestamp(),
@@ -428,7 +469,7 @@ export async function cancelReservationAdmin(
     const formattedList = payment.numeros.map((n) => padNumber(n, maxNumber)).join(', ');
     batch.set(doc(db, 'historico', histId), {
       tipo: 'reserva_cancelada' satisfies AuditEventType,
-      descricao: `Reserva ${payment.id} cancelada (${payment.participanteNome} · números [${formattedList}] liberados).`,
+      descricao: `Reserva ${payment.id} cancelada (${participant?.nome || payment.participanteNome} · números [${formattedList}] liberados).`,
       atorId: adminUid,
       atorNome: adminName.slice(0, VALIDATION_LIMITS.NOME_MAX),
       criadoEm: serverTimestamp(),
@@ -527,13 +568,13 @@ export async function executeDrawAdmin(
   try {
     const batch = writeBatch(db);
     const configRef = doc(db, CONFIG_PATH, CONFIG_DOC_ID);
-    batch.update(configRef, {
+    batch.set(configRef, {
+      ...config,
       sorteioStatus: 'realizado',
       statusSistema: 'encerrado',
       atualizadoEm: serverTimestamp(),
     });
 
-    // Store official result inside restricted /resultados/oficial (admin-only read)
     const resultRef = doc(db, RESULT_PATH, RESULT_DOC_ID);
     batch.set(resultRef, {
       sorteioStatus: 'realizado',

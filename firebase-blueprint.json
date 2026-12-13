@@ -294,13 +294,7 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 100,
-          "description": "Nome do participante."
-        },
-        "participanteTelefone": {
-          "type": "string",
-          "minLength": 8,
-          "maxLength": 25,
-          "description": "WhatsApp do participante."
+          "description": "Nome abreviado do participante para exibicao no comprovante."
         },
         "numeros": {
           "type": "array",
@@ -354,7 +348,6 @@
         "id",
         "participanteId",
         "participanteNome",
-        "participanteTelefone",
         "numeros",
         "valor",
         "metodo",
