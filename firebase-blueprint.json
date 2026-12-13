@@ -1,0 +1,462 @@
+{
+  "entities": {
+    "RaffleConfig": {
+      "title": "RaffleConfig",
+      "description": "Configuracao geral do sorteio, regras e dados Pix.",
+      "type": "object",
+      "properties": {
+        "titulo": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Titulo principal da rifa."
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200,
+          "description": "Objetivo e detalhes da rifa."
+        },
+        "statusSistema": {
+          "type": "string",
+          "enum": ["aberto", "pausado", "encerrado"],
+          "description": "Status operacional da rifa."
+        },
+        "numeroInicial": {
+          "type": "integer",
+          "description": "Numero inicial da cartela."
+        },
+        "numeroFinal": {
+          "type": "integer",
+          "description": "Numero final da cartela."
+        },
+        "valorPorNumero": {
+          "type": "number",
+          "description": "Valor em BRL por cada numero escolhido."
+        },
+        "quantidadeMaximaPorParticipante": {
+          "type": "integer",
+          "description": "Limite de numeros por participante."
+        },
+        "permiteReserva": {
+          "type": "boolean",
+          "description": "Se permite reservar numeros antes da confirmacao."
+        },
+        "tempoExpiracaoReservaMinutos": {
+          "type": "integer",
+          "description": "Tempo de expiracao da reserva em minutos."
+        },
+        "podeSortearApenasNumerosPagos": {
+          "type": "boolean",
+          "description": "Garante sorteio apenas entre numeros pagos."
+        },
+        "pixAtivo": {
+          "type": "boolean",
+          "description": "Habilita pagamento via Pix."
+        },
+        "pixTipoChave": {
+          "type": "string",
+          "enum": ["cpf", "cnpj", "email", "telefone", "aleatoria"],
+          "description": "Tipo da chave Pix cadastrada."
+        },
+        "pixChave": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 140,
+          "description": "Chave Pix do recebedor."
+        },
+        "pixBanco": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Instituicao bancaria da conta Pix."
+        },
+        "pixNomeRecebedor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Nome do titular da conta Pix."
+        },
+        "pixCidadeRecebedor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Cidade do recebedor para payload Pix EMV."
+        },
+        "pixInstrucaoPagamento": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Instrucoes exibidas ao participante na tela de pagamento."
+        },
+        "pixCodigoCopiaEColaManual": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Codigo Pix copia e cola opcional cadastrado manualmente."
+        },
+        "whatsappContato": {
+          "type": "string",
+          "maxLength": 25,
+          "pattern": "^[0-9+()\\-\\s]*$",
+          "description": "Numero de WhatsApp para recebimento de comprovantes."
+        },
+        "sorteioStatus": {
+          "type": "string",
+          "enum": ["nao_realizado", "realizado"],
+          "description": "Status da realizacao do sorteio."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Ultima atualizacao de configuracao."
+        }
+      },
+      "required": [
+        "titulo",
+        "descricao",
+        "statusSistema",
+        "numeroInicial",
+        "numeroFinal",
+        "valorPorNumero",
+        "quantidadeMaximaPorParticipante",
+        "permiteReserva",
+        "tempoExpiracaoReservaMinutos",
+        "podeSortearApenasNumerosPagos",
+        "pixAtivo",
+        "pixTipoChave",
+        "pixChave",
+        "pixBanco",
+        "pixNomeRecebedor",
+        "pixCidadeRecebedor",
+        "pixInstrucaoPagamento",
+        "pixCodigoCopiaEColaManual",
+        "whatsappContato",
+        "sorteioStatus",
+        "atualizadoEm"
+      ]
+    },
+    "DrawResult": {
+      "title": "DrawResult",
+      "description": "Resultado oficial do sorteio com acesso restrito exclusivamente ao administrador.",
+      "type": "object",
+      "properties": {
+        "sorteioStatus": {
+          "type": "string",
+          "enum": ["nao_realizado", "realizado"],
+          "description": "Status do sorteio oficial."
+        },
+        "sorteioRealizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora da realizacao do sorteio."
+        },
+        "sorteioNumeroSorteado": {
+          "type": "integer",
+          "description": "Numero sorteado."
+        },
+        "sorteioParticipanteVencedorId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID do participante vencedor."
+        },
+        "sorteioNomeVencedor": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Nome do participante vencedor."
+        },
+        "sorteioTelefoneVencedor": {
+          "type": "string",
+          "maxLength": 25,
+          "description": "Telefone/WhatsApp do participante vencedor."
+        },
+        "sorteioProtocolo": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Protocolo de auditoria."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualizacao."
+        }
+      },
+      "required": ["sorteioStatus", "atualizadoEm"]
+    },
+    "RaffleNumber": {
+      "title": "RaffleNumber",
+      "description": "Estado publico de cada numero da rifa sem dados sensiveis (sem PII).",
+      "type": "object",
+      "properties": {
+        "numero": {
+          "type": "integer",
+          "description": "Valor numerico da cota."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["disponivel", "reservado", "pago", "cancelado", "sorteado"],
+          "description": "Estado atual do numero."
+        },
+        "participanteId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID do participante proprietario ou null."
+        },
+        "participanteNomeExibicao": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Primeiro nome e inicial do participante para exibicao publica."
+        },
+        "reservaExpiraEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora limite da reserva antes de voltar a ficar disponivel."
+        },
+        "pagamentoId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Identificador do pagamento associado."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp da ultima mudanca de status."
+        }
+      },
+      "required": ["numero", "status", "atualizadoEm"]
+    },
+    "Participant": {
+      "title": "Participant",
+      "description": "Dados cadastrais do participante protegidos por isolamento de PII.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do participante."
+        },
+        "nome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Nome completo do participante."
+        },
+        "telefone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 25,
+          "pattern": "^[0-9+()\\-\\s]+$",
+          "description": "Telefone ou WhatsApp de contato."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email do participante."
+        },
+        "numerosEscolhidos": {
+          "type": "array",
+          "description": "Lista dos numeros escolhidos pelo participante."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aguardando_pagamento", "confirmado"],
+          "description": "Status consolidado do participante."
+        },
+        "dataCadastro": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de cadastro inicial."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data da ultima atualizacao."
+        }
+      },
+      "required": ["id", "nome", "telefone", "email", "numerosEscolhidos", "status", "dataCadastro", "atualizadoEm"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Registro de reserva e pagamento Pix vinculado ao participante.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Codigo identificador do pagamento."
+        },
+        "participanteId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID do participante."
+        },
+        "participanteNome": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Nome do participante."
+        },
+        "participanteTelefone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 25,
+          "description": "WhatsApp do participante."
+        },
+        "numeros": {
+          "type": "array",
+          "description": "Numeros incluidos neste pagamento."
+        },
+        "valor": {
+          "type": "number",
+          "description": "Valor total em BRL."
+        },
+        "metodo": {
+          "type": "string",
+          "enum": ["pix"],
+          "description": "Metodo de pagamento."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["aguardando_confirmacao", "confirmado", "cancelado"],
+          "description": "Status da confirmacao financeira."
+        },
+        "comprovanteTexto": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Codigo da transacao Pix ou observacao do comprovante."
+        },
+        "comprovanteEnviadoWhatsapp": {
+          "type": "boolean",
+          "description": "Indica se o participante sinalizou envio do comprovante via WhatsApp."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de criacao."
+        },
+        "atualizadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de atualizacao."
+        },
+        "confirmadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de confirmacao pelo administrador."
+        },
+        "confirmadoPor": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID do administrador que confirmou."
+        }
+      },
+      "required": [
+        "id",
+        "participanteId",
+        "participanteNome",
+        "participanteTelefone",
+        "numeros",
+        "valor",
+        "metodo",
+        "status",
+        "comprovanteTexto",
+        "comprovanteEnviadoWhatsapp",
+        "criadoEm",
+        "atualizadoEm"
+      ]
+    },
+    "AuditHistory": {
+      "title": "AuditHistory",
+      "description": "Historico imutavel de alteracoes de reservas, pagamentos e sorteio.",
+      "type": "object",
+      "properties": {
+        "tipo": {
+          "type": "string",
+          "enum": [
+            "reserva_criada",
+            "pagamento_confirmado",
+            "reserva_cancelada",
+            "config_atualizada",
+            "sorteio_realizado"
+          ],
+          "description": "Categoria do evento."
+        },
+        "descricao": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 300,
+          "description": "Descricao do evento auditado."
+        },
+        "atorId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID do usuario que realizou a acao."
+        },
+        "atorNome": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Nome do ator."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do registro."
+        }
+      },
+      "required": ["tipo", "descricao", "atorId", "atorNome", "criadoEm"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administradores autorizados a gerenciar pagamentos, configuracoes e sorteio.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Email do administrador."
+        },
+        "nome": {
+          "type": "string",
+          "maxLength": 100,
+          "description": "Nome do administrador."
+        },
+        "criadoEm": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data de inclusao."
+        }
+      },
+      "required": ["email", "nome", "criadoEm"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/RaffleConfig" },
+      "description": "Configuracao ativa do sorteio e dados Pix."
+    },
+    "/resultados/{resultadoId}": {
+      "schema": { "$ref": "#/entities/DrawResult" },
+      "description": "Resultado oficial do sorteio restrito ao administrador."
+    },
+    "/numeros/{numeroId}": {
+      "schema": { "$ref": "#/entities/RaffleNumber" },
+      "description": "Estado de disponibilidade/reserva/pagamento de cada numero."
+    },
+    "/participantes/{participanteId}": {
+      "schema": { "$ref": "#/entities/Participant" },
+      "description": "Perfis de participantes com dados de contato (PII isolado)."
+    },
+    "/pagamentos/{pagamentoId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Pagamentos Pix vinculados as reservas."
+    },
+    "/historico/{historicoId}": {
+      "schema": { "$ref": "#/entities/AuditHistory" },
+      "description": "Log imutavel de auditoria das operacoes do sorteio."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Lista de administradores autorizados."
+    }
+  }
+}

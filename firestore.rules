@@ -1,0 +1,360 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNumericId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 6 && id.matches('^[0-9]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'wildesonsouzasilva@gmail.com' ||
+        request.auth.token.email == 'vangi.amiche@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function activeConfig() {
+      return get(/databases/$(database)/documents/config/sorteio_atual).data;
+    }
+
+    function isRaffleOpenForReservation() {
+      return exists(/databases/$(database)/documents/config/sorteio_atual) &&
+        activeConfig().statusSistema == 'aberto' &&
+        activeConfig().sorteioStatus == 'nao_realizado';
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidRaffleConfig(data) {
+      return data.keys().hasAll([
+        'titulo', 'descricao', 'statusSistema', 'numeroInicial', 'numeroFinal',
+        'valorPorNumero', 'quantidadeMaximaPorParticipante', 'permiteReserva',
+        'tempoExpiracaoReservaMinutos', 'podeSortearApenasNumerosPagos',
+        'pixAtivo', 'pixTipoChave', 'pixChave', 'pixBanco', 'pixNomeRecebedor',
+        'pixCidadeRecebedor', 'pixInstrucaoPagamento', 'pixCodigoCopiaEColaManual',
+        'whatsappContato', 'sorteioStatus', 'atualizadoEm'
+      ]) &&
+      data.keys().hasOnly([
+        'titulo', 'descricao', 'statusSistema', 'numeroInicial', 'numeroFinal',
+        'valorPorNumero', 'quantidadeMaximaPorParticipante', 'permiteReserva',
+        'tempoExpiracaoReservaMinutos', 'podeSortearApenasNumerosPagos',
+        'pixAtivo', 'pixTipoChave', 'pixChave', 'pixBanco', 'pixNomeRecebedor',
+        'pixCidadeRecebedor', 'pixInstrucaoPagamento', 'pixCodigoCopiaEColaManual',
+        'whatsappContato', 'sorteioStatus', 'sorteioRealizadoEm',
+        'sorteioNumeroSorteado', 'sorteioParticipanteVencedorId',
+        'sorteioNomeVencedor', 'sorteioProtocolo', 'atualizadoEm'
+      ]) &&
+      data.titulo is string && data.titulo.size() >= 3 && data.titulo.size() <= 120 &&
+      data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 1200 &&
+      data.statusSistema in ['aberto', 'pausado', 'encerrado'] &&
+      data.numeroInicial is int && data.numeroInicial >= 0 && data.numeroInicial <= 1000 &&
+      data.numeroFinal is int && data.numeroFinal >= data.numeroInicial && data.numeroFinal <= 1000 &&
+      (data.numeroFinal - data.numeroInicial) <= 500 &&
+      data.valorPorNumero is number && data.valorPorNumero > 0 && data.valorPorNumero <= 100000 &&
+      data.quantidadeMaximaPorParticipante is int && data.quantidadeMaximaPorParticipante >= 1 && data.quantidadeMaximaPorParticipante <= 200 &&
+      data.permiteReserva is bool &&
+      data.tempoExpiracaoReservaMinutos is int && data.tempoExpiracaoReservaMinutos >= 1 && data.tempoExpiracaoReservaMinutos <= 10080 &&
+      data.podeSortearApenasNumerosPagos is bool &&
+      data.pixAtivo is bool &&
+      data.pixTipoChave in ['cpf', 'cnpj', 'email', 'telefone', 'aleatoria'] &&
+      data.pixChave is string && data.pixChave.size() >= 3 && data.pixChave.size() <= 140 &&
+      data.pixBanco is string && data.pixBanco.size() <= 60 &&
+      data.pixNomeRecebedor is string && data.pixNomeRecebedor.size() >= 2 && data.pixNomeRecebedor.size() <= 100 &&
+      data.pixCidadeRecebedor is string && data.pixCidadeRecebedor.size() >= 2 && data.pixCidadeRecebedor.size() <= 60 &&
+      data.pixInstrucaoPagamento is string && data.pixInstrucaoPagamento.size() <= 500 &&
+      data.pixCodigoCopiaEColaManual is string && data.pixCodigoCopiaEColaManual.size() <= 500 &&
+      data.whatsappContato is string && data.whatsappContato.size() <= 25 && data.whatsappContato.matches('^[0-9+()\\-\\s]*$') &&
+      data.sorteioStatus in ['nao_realizado', 'realizado'] &&
+      (!('sorteioRealizadoEm' in data) || data.sorteioRealizadoEm == null || data.sorteioRealizadoEm is timestamp) &&
+      (!('sorteioNumeroSorteado' in data) || data.sorteioNumeroSorteado == null || data.sorteioNumeroSorteado is int) &&
+      (!('sorteioParticipanteVencedorId' in data) || data.sorteioParticipanteVencedorId == null || (data.sorteioParticipanteVencedorId is string && data.sorteioParticipanteVencedorId.size() <= 128)) &&
+      (!('sorteioNomeVencedor' in data) || data.sorteioNomeVencedor == null || (data.sorteioNomeVencedor is string && data.sorteioNomeVencedor.size() <= 100)) &&
+      (!('sorteioProtocolo' in data) || data.sorteioProtocolo == null || (data.sorteioProtocolo is string && data.sorteioProtocolo.size() <= 64)) &&
+      data.atualizadoEm is timestamp;
+    }
+
+    function isValidDrawResult(data) {
+      return data.keys().hasAll(['sorteioStatus', 'atualizadoEm']) &&
+      data.keys().hasOnly([
+        'sorteioStatus', 'sorteioRealizadoEm', 'sorteioNumeroSorteado',
+        'sorteioParticipanteVencedorId', 'sorteioNomeVencedor',
+        'sorteioTelefoneVencedor', 'sorteioProtocolo', 'atualizadoEm'
+      ]) &&
+      data.sorteioStatus in ['nao_realizado', 'realizado'] &&
+      (!('sorteioRealizadoEm' in data) || data.sorteioRealizadoEm == null || data.sorteioRealizadoEm is timestamp) &&
+      (!('sorteioNumeroSorteado' in data) || data.sorteioNumeroSorteado == null || data.sorteioNumeroSorteado is int) &&
+      (!('sorteioParticipanteVencedorId' in data) || data.sorteioParticipanteVencedorId == null || isValidId(data.sorteioParticipanteVencedorId)) &&
+      (!('sorteioNomeVencedor' in data) || data.sorteioNomeVencedor == null || (data.sorteioNomeVencedor is string && data.sorteioNomeVencedor.size() <= 100)) &&
+      (!('sorteioTelefoneVencedor' in data) || data.sorteioTelefoneVencedor == null || (data.sorteioTelefoneVencedor is string && data.sorteioTelefoneVencedor.size() <= 25)) &&
+      (!('sorteioProtocolo' in data) || data.sorteioProtocolo == null || (data.sorteioProtocolo is string && data.sorteioProtocolo.size() <= 64)) &&
+      data.atualizadoEm is timestamp;
+    }
+
+    function isValidRaffleNumber(data) {
+      return data.keys().hasAll(['numero', 'status', 'atualizadoEm']) &&
+      data.keys().hasOnly([
+        'numero', 'status', 'participanteId', 'participanteNomeExibicao',
+        'reservaExpiraEm', 'pagamentoId', 'atualizadoEm'
+      ]) &&
+      data.numero is int && data.numero >= 0 && data.numero <= 1000 &&
+      data.status in ['disponivel', 'reservado', 'pago', 'cancelado', 'sorteado'] &&
+      (!('participanteId' in data) || data.participanteId == null || isValidId(data.participanteId)) &&
+      (!('participanteNomeExibicao' in data) || data.participanteNomeExibicao == null || (data.participanteNomeExibicao is string && data.participanteNomeExibicao.size() <= 60)) &&
+      (!('reservaExpiraEm' in data) || data.reservaExpiraEm == null || data.reservaExpiraEm is timestamp) &&
+      (!('pagamentoId' in data) || data.pagamentoId == null || isValidId(data.pagamentoId)) &&
+      data.atualizadoEm is timestamp;
+    }
+
+    function isValidParticipant(data) {
+      return data.keys().hasAll([
+        'id', 'nome', 'telefone', 'email', 'numerosEscolhidos', 'status', 'dataCadastro', 'atualizadoEm'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'nome', 'telefone', 'email', 'numerosEscolhidos', 'status', 'dataCadastro', 'atualizadoEm'
+      ]) &&
+      isValidId(data.id) &&
+      data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 100 &&
+      data.telefone is string && data.telefone.size() >= 8 && data.telefone.size() <= 25 &&
+      data.telefone.matches('^[0-9+()\\-\\s]+$') &&
+      data.email is string && data.email.size() <= 120 &&
+      data.numerosEscolhidos is list && data.numerosEscolhidos.size() <= 200 &&
+      (data.numerosEscolhidos.size() == 0 || data.numerosEscolhidos[0] is int) &&
+      data.status in ['aguardando_pagamento', 'confirmado'] &&
+      data.dataCadastro is timestamp &&
+      data.atualizadoEm is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll([
+        'id', 'participanteId', 'participanteNome', 'participanteTelefone',
+        'numeros', 'valor', 'metodo', 'status', 'comprovanteTexto',
+        'comprovanteEnviadoWhatsapp', 'criadoEm', 'atualizadoEm'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'participanteId', 'participanteNome', 'participanteTelefone',
+        'numeros', 'valor', 'metodo', 'status', 'comprovanteTexto',
+        'comprovanteEnviadoWhatsapp', 'criadoEm', 'atualizadoEm',
+        'confirmadoEm', 'confirmadoPor'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.participanteId) &&
+      data.participanteNome is string && data.participanteNome.size() >= 2 && data.participanteNome.size() <= 100 &&
+      data.participanteTelefone is string && data.participanteTelefone.size() >= 8 && data.participanteTelefone.size() <= 25 &&
+      data.numeros is list && data.numeros.size() >= 1 && data.numeros.size() <= 200 &&
+      data.numeros[0] is int &&
+      data.valor is number && data.valor > 0 && data.valor <= 1000000 &&
+      data.metodo == 'pix' &&
+      data.status in ['aguardando_confirmacao', 'confirmado', 'cancelado'] &&
+      data.comprovanteTexto is string && data.comprovanteTexto.size() <= 300 &&
+      data.comprovanteEnviadoWhatsapp is bool &&
+      data.criadoEm is timestamp &&
+      data.atualizadoEm is timestamp &&
+      (!('confirmadoEm' in data) || data.confirmadoEm == null || data.confirmadoEm is timestamp) &&
+      (!('confirmadoPor' in data) || data.confirmadoPor == null || isValidId(data.confirmadoPor));
+    }
+
+    function isValidAuditHistory(data) {
+      return data.keys().hasAll(['tipo', 'descricao', 'atorId', 'atorNome', 'criadoEm']) &&
+      data.keys().hasOnly(['tipo', 'descricao', 'atorId', 'atorNome', 'criadoEm']) &&
+      data.tipo in ['reserva_criada', 'pagamento_confirmado', 'reserva_cancelada', 'config_atualizada', 'sorteio_realizado'] &&
+      data.descricao is string && data.descricao.size() >= 3 && data.descricao.size() <= 300 &&
+      isValidId(data.atorId) &&
+      data.atorNome is string && data.atorNome.size() >= 1 && data.atorNome.size() <= 100 &&
+      data.criadoEm is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'nome', 'criadoEm']) &&
+      data.keys().hasOnly(['email', 'nome', 'criadoEm']) &&
+      data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+      data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 100 &&
+      data.criadoEm is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Startup connection validation
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Public raffle configuration (read-only for participants, admin-only write)
+    match /config/{configId} {
+      allow get: if isValidId(configId);
+      allow create, update: if isAdmin() && isValidId(configId) && isValidRaffleConfig(incoming()) && incoming().atualizadoEm == request.time;
+      allow delete: if false;
+    }
+
+    // Restricted Draw Results (Admin-only read & write)
+    match /resultados/{resultadoId} {
+      allow get: if isAdmin() && isValidId(resultadoId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(resultadoId) && isValidDrawResult(incoming()) && incoming().atualizadoEm == request.time;
+      allow delete: if isAdmin() && isValidId(resultadoId);
+    }
+
+    // Public number grid (no PII stored)
+    match /numeros/{numeroId} {
+      allow get: if isValidNumericId(numeroId);
+      allow list: if true;
+
+      allow create: if isVerifiedUser() && isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
+        numeroId == string(incoming().numero) &&
+        incoming().atualizadoEm == request.time && (
+          isAdmin() || (
+            isRaffleOpenForReservation() &&
+            incoming().numero >= activeConfig().numeroInicial &&
+            incoming().numero <= activeConfig().numeroFinal &&
+            incoming().status == 'reservado' &&
+            incoming().participanteId == request.auth.uid &&
+            incoming().pagamentoId is string &&
+            incoming().reservaExpiraEm is timestamp &&
+            incoming().reservaExpiraEm > request.time &&
+            incoming().reservaExpiraEm <= request.time + duration.value(10085, 'm') &&
+            existsAfter(/databases/$(database)/documents/pagamentos/$(incoming().pagamentoId))
+          )
+        );
+
+      allow update: if isVerifiedUser() && isValidNumericId(numeroId) && isValidRaffleNumber(incoming()) &&
+        incoming().numero == existing().numero &&
+        incoming().atualizadoEm == request.time && (
+          isAdmin() || (
+            isRaffleOpenForReservation() &&
+            incoming().numero >= activeConfig().numeroInicial &&
+            incoming().numero <= activeConfig().numeroFinal &&
+            existing().status != 'pago' &&
+            existing().status != 'sorteado' &&
+            (
+              existing().status == 'disponivel' ||
+              existing().status == 'cancelado' ||
+              (existing().status == 'reservado' && existing().reservaExpiraEm is timestamp && existing().reservaExpiraEm < request.time)
+            ) &&
+            incoming().status == 'reservado' &&
+            incoming().participanteId == request.auth.uid &&
+            incoming().pagamentoId is string &&
+            incoming().reservaExpiraEm is timestamp &&
+            incoming().reservaExpiraEm > request.time &&
+            incoming().reservaExpiraEm <= request.time + duration.value(10085, 'm') &&
+            existsAfter(/databases/$(database)/documents/pagamentos/$(incoming().pagamentoId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'participanteId', 'participanteNomeExibicao', 'reservaExpiraEm', 'pagamentoId', 'atualizadoEm'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidNumericId(numeroId);
+    }
+
+    // PII-isolated Participants
+    match /participantes/{participanteId} {
+      allow get: if isValidId(participanteId) && (isOwner(participanteId) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.id == request.auth.uid);
+
+      allow create: if isVerifiedUser() && isValidId(participanteId) && isValidParticipant(incoming()) &&
+        incoming().id == participanteId &&
+        incoming().dataCadastro == request.time &&
+        incoming().atualizadoEm == request.time && (
+          isAdmin() || (
+            participanteId == request.auth.uid &&
+            incoming().status == 'aguardando_pagamento'
+          )
+        );
+
+      allow update: if isVerifiedUser() && isValidId(participanteId) && isValidParticipant(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().dataCadastro == existing().dataCadastro &&
+        incoming().atualizadoEm == request.time && (
+          isAdmin() || (
+            isOwner(participanteId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'nome', 'telefone', 'email', 'numerosEscolhidos', 'atualizadoEm'
+            ]) &&
+            incoming().status == existing().status
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(participanteId);
+    }
+
+    // Payments
+    match /pagamentos/{pagamentoId} {
+      allow get: if isValidId(pagamentoId) && (isAdmin() || (isVerifiedUser() && existing().participanteId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.participanteId == request.auth.uid);
+
+      allow create: if isVerifiedUser() && isValidId(pagamentoId) && isValidPayment(incoming()) &&
+        isRaffleOpenForReservation() &&
+        incoming().id == pagamentoId &&
+        incoming().participanteId == request.auth.uid &&
+        incoming().status == 'aguardando_confirmacao' &&
+        incoming().numeros.size() <= activeConfig().quantidadeMaximaPorParticipante &&
+        incoming().valor >= (incoming().numeros.size() * activeConfig().valorPorNumero) - 0.02 &&
+        incoming().criadoEm == request.time &&
+        incoming().atualizadoEm == request.time &&
+        (!('confirmadoEm' in incoming()) || incoming().confirmadoEm == null) &&
+        (!('confirmadoPor' in incoming()) || incoming().confirmadoPor == null);
+
+      allow update: if isVerifiedUser() && isValidId(pagamentoId) && isValidPayment(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().participanteId == existing().participanteId &&
+        incoming().criadoEm == existing().criadoEm &&
+        incoming().atualizadoEm == request.time && (
+          isAdmin() || (
+            existing().participanteId == request.auth.uid &&
+            existing().status == 'aguardando_confirmacao' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'comprovanteTexto', 'comprovanteEnviadoWhatsapp', 'atualizadoEm'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(pagamentoId);
+    }
+
+    // Audit History (Immutable)
+    match /historico/{historicoId} {
+      allow get: if isAdmin() && isValidId(historicoId);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(historicoId) && isValidAuditHistory(incoming()) &&
+        incoming().atorId == request.auth.uid &&
+        incoming().criadoEm == request.time;
+      allow update, delete: if false;
+    }
+
+    // Admins
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminId) && isValidAdminUser(incoming()) && incoming().criadoEm == request.time;
+      allow delete: if isAdmin() && isValidId(adminId);
+    }
+  }
+}

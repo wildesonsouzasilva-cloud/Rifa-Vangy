@@ -1,0 +1,6 @@
+{
+  "name": "SorteioPix — Sistema de Sorteio com Pix",
+  "description": "Sistema interativo de rifa e sorteio online com escolha de números em tempo real, pagamento Pix com QR Code e painel administrativo completo.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
